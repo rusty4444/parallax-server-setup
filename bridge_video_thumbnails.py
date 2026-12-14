@@ -42,6 +42,7 @@ import time
 from typing import Any, Mapping, Optional
 
 from synapse.module_api import EventBase, ModuleApi, UserID
+from synapse.module_api.errors import ConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,46 @@ class BridgeVideoThumbnails:
 
     @staticmethod
     def parse_config(config: Optional[dict]) -> dict:
-        return dict(config or {})
+        """Reject values that would stall or break sends at startup instead.
+
+        A concurrency of 0 would make every eligible video wait forever for a
+        free ffmpeg slot, so a send would hang rather than fail cleanly.
+        """
+        if config is None:
+            config = {}
+        if not isinstance(config, Mapping):
+            raise ConfigError("bridge_video_thumbnails: config must be a mapping")
+        parsed = dict(config)
+        for key, minimum in (
+            ("max_edge", 16),
+            ("concurrency", 1),
+            ("max_video_bytes", 1),
+        ):
+            if key in parsed:
+                value = parsed[key]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ConfigError(
+                        f"bridge_video_thumbnails: {key} must be a whole number"
+                    )
+                if value < minimum:
+                    raise ConfigError(
+                        f"bridge_video_thumbnails: {key} must be at least {minimum}"
+                    )
+        if "timeout_seconds" in parsed:
+            timeout = parsed["timeout_seconds"]
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+                raise ConfigError(
+                    "bridge_video_thumbnails: timeout_seconds must be a number"
+                )
+            if timeout <= 0:
+                raise ConfigError(
+                    "bridge_video_thumbnails: timeout_seconds must be above 0"
+                )
+        if "ffmpeg" in parsed and (
+            not isinstance(parsed["ffmpeg"], str) or not parsed["ffmpeg"].strip()
+        ):
+            raise ConfigError("bridge_video_thumbnails: ffmpeg must be a command name")
+        return parsed
 
     # --- callback ---------------------------------------------------------
 
@@ -126,8 +166,15 @@ class BridgeVideoThumbnails:
             return None
         if self._only_appservice and not await self._is_appservice_user(sender):
             return None
-        source = content if top else new_content
-        media_id = self._local_media_id(source.get("url"))
+        # Use the first candidate whose video is in this server's media store,
+        # so an edit with local media is still handled when the original
+        # event points at remote media.
+        media_id = None
+        for candidate, eligible in ((content, top), (new_content, edit)):
+            if eligible:
+                media_id = self._local_media_id(candidate.get("url"))
+                if media_id is not None:
+                    break
         if media_id is None:
             return None
         thumbnail = await self._thumbnail(media_id, sender)

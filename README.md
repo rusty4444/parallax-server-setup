@@ -101,7 +101,7 @@ modules:
       ffmpeg: ffmpeg
 ```
 
-Every config value is optional; `config: {}` uses the defaults shown above.
+Every config value is optional; `config: {}` uses the defaults shown above. Synapse refuses to start if a value is invalid (for example `concurrency: 0` or a non-positive `timeout_seconds`), rather than letting video sends stall.
 
 - `max_edge`: maximum thumbnail width or height in pixels. Images are not upscaled.
 - `timeout_seconds`: maximum duration of each ffmpeg attempt. The one-second and first-frame attempts each get this timeout.
@@ -165,6 +165,7 @@ The test client uses synthetic videos and a disposable Synapse instance; it neve
 ```sh
 python3 -m py_compile bridge_video_thumbnails.py tests/live_test_client.py
 sh -n tests/run_live_test.sh
+python3 -m pytest tests/test_unit.py   # no Synapse, ffmpeg or Docker needed
 tests/run_live_test.sh
 ```
 
